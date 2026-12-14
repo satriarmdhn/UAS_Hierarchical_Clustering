@@ -13,7 +13,7 @@ Wilayah Jawa terbagi menjadi tiga cluster:
 
 | Cluster | Jumlah | Kemiskinan | Lama sekolah | Pengeluaran (Rp juta/tahun) | IPM | Pengangguran | Ciri utama |
 |---|---|---|---|---|---|---|---|
-| 1 | 65 | 12,74% | 7,56 thn | 10,5 | 70,68 | 5,03% | Kemiskinan dan pendapatan paling rendah |
+| 1 | 65 | 12,74% | 7,56 thn | 10,5 | 70,68 | 5,03% | Kemiskinan tertinggi, pendapatan dan pendidikan terendah |
 | 2 | 35 | 6,34% | 10,49 thn | 15,0 | 79,66 | 8,60% | Kondisi paling baik |
 | 3 | 19 | 9,48% | 7,65 thn | 10,2 | 68,88 | 9,93% | Pengangguran paling tinggi |
 
