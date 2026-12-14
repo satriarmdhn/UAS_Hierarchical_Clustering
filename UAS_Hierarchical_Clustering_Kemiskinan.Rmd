@@ -1,0 +1,339 @@
+---
+title: "Hierarchical Clustering in R"
+subtitle: "Pengelompokan Kabupaten/Kota di Pulau Jawa berdasarkan Indikator Kemiskinan dan Sosial Ekonomi"
+author: "Satria Ramadhani (20264920010)"
+date: "`r Sys.Date()`"
+output:
+  word_document:
+    toc: true
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# 1. Deskripsi Data
+
+## 1.1 Sumber data
+
+Data yang digunakan adalah **Klasifikasi Tingkat Kemiskinan di Indonesia**, diunggah di Kaggle oleh pengguna `ermila`. Menurut keterangan pengunggah, data ini disusun dari publikasi resmi Badan Pusat Statistik (BPS) untuk seluruh kabupaten/kota di Indonesia.
+
+Sumber: <https://www.kaggle.com/datasets/ermila/klasifikasi-tingkat-kemiskinan-di-indonesia>
+
+Kami tidak mengambil data langsung dari BPS. Karena itu, nilai yang dipakai dalam laporan ini mengikuti versi yang diunggah di Kaggle. Lisensi penggunaan mengikuti ketentuan di halaman Kaggle tersebut.
+
+## 1.2 Unit observasi dan struktur data
+
+- **Unit observasi:** satu baris = satu kabupaten/kota.
+- **Jumlah data mentah:** 514 kabupaten/kota dari 34 provinsi.
+- **Periode:** tahun 2021 (sesuai keterangan dataset).
+- **Jumlah kolom:** 13, terdiri dari nama wilayah, indikator sosial ekonomi, dan satu kolom label kemiskinan.
+
+## 1.3 Kamus variabel
+
+| Nama pendek | Nama asli di dataset | Satuan | Keterangan |
+|---|---|---|---|
+| `p0` | Persentase Penduduk Miskin (P0) | persen | Penduduk di bawah garis kemiskinan |
+| `sekolah` | Rata-rata Lama Sekolah Penduduk 15+ | tahun | Rata-rata lama pendidikan penduduk usia 15 tahun ke atas |
+| `pengeluaran` | Pengeluaran per Kapita Disesuaikan | ribu rupiah/orang/tahun | Pengeluaran per kapita yang sudah disesuaikan harga |
+| `ipm` | Indeks Pembangunan Manusia | indeks | Ukuran gabungan pendidikan, kesehatan, dan standar hidup |
+| `uhh` | Umur Harapan Hidup | tahun | Perkiraan lamanya hidup sejak lahir |
+| `tpt` | Tingkat Pengangguran Terbuka | persen | Persentase angkatan kerja yang menganggur |
+
+Kolom `Klasifikasi Kemiskinan` tidak dipakai dalam clustering. Kolom ini adalah label hasil pengelompokan dari pembuat dataset. Clustering bersifat tanpa label, jadi label tidak boleh ikut menentukan hasil.
+
+## 1.4 Pembatasan wilayah: Pulau Jawa
+
+Analisis dibatasi pada **119 kabupaten/kota di Pulau Jawa**: DKI Jakarta, Jawa Barat, Jawa Tengah, DI Yogyakarta, Jawa Timur, dan Banten. Ada dua alasan:
+
+1. Dendrogram untuk 514 wilayah terlalu padat untuk dibaca.
+2. Pulau Jawa cukup beragam, mulai dari kota besar sampai kabupaten pedesaan. Keberagaman ini membuat hasil cluster lebih mudah dibahas.
+
+# 2. Tools yang Digunakan
+
+Analisis dilakukan di **R** dengan RStudio. Paket yang dipakai:
+
+- `tidyverse` untuk membaca dan mengolah data
+- `knitr` untuk membuat tabel
+- `cluster` untuk menghitung silhouette
+- `ggplot2` untuk grafik (ikut terpasang di `tidyverse`)
+
+```{r}
+library(tidyverse)
+library(knitr)
+library(cluster)
+```
+
+# 3. Persiapan dan Preview Data
+
+## 3.1 Membaca data
+
+```{r}
+raw <- read_csv("Klasifikasi Tingkat Kemiskinan di Indonesia.csv", show_col_types = FALSE)
+
+dat <- raw %>%
+  rename(
+    provinsi    = Provinsi,
+    kab_kota    = `Kab/Kota`,
+    p0          = `Persentase Penduduk Miskin (P0) Menurut Kabupaten/Kota (Persen)`,
+    sekolah     = `Rata-rata Lama Sekolah Penduduk 15+ (Tahun)`,
+    pengeluaran = `Pengeluaran per Kapita Disesuaikan (Ribu Rupiah/Orang/Tahun)`,
+    ipm         = `Indeks Pembangunan Manusia`,
+    uhh         = `Umur Harapan Hidup (Tahun)`,
+    tpt         = `Tingkat Pengangguran Terbuka`
+  ) %>%
+  select(provinsi, kab_kota, p0, sekolah, pengeluaran, ipm, uhh, tpt)
+```
+
+## 3.2 Preview data
+
+```{r}
+glimpse(raw %>% select(1:3, 4, 6))
+head(dat, 6)
+```
+
+## 3.3 Pengecekan kualitas data
+
+```{r}
+cat("Jumlah baris dan kolom (mentah):", dim(dat), "\n")
+cat("Jumlah baris duplikat:", sum(duplicated(dat)), "\n")
+cat("Jumlah nilai kosong:", sum(is.na(dat)), "\n")
+```
+
+Data mentah berisi 514 baris, tanpa baris duplikat, dan tanpa nilai kosong.
+
+## 3.4 Filter wilayah Jawa
+
+```{r}
+jawa_prov <- c("JAWA BARAT", "JAWA TENGAH", "JAWA TIMUR",
+               "BANTEN", "DKI JAKARTA", "D I YOGYAKARTA")
+
+jawa <- dat %>% filter(provinsi %in% jawa_prov)
+
+cat("Jumlah wilayah Jawa:", nrow(jawa), "\n")
+table(jawa$provinsi)
+```
+
+# 4. Pemilihan Variabel
+
+Kami memakai enam variabel untuk clustering. Alasan tiap pilihan:
+
+- **P0 (kemiskinan):** inti dari pertanyaan analisis, yaitu melihat kelompok wilayah berdasarkan kondisi kemiskinannya.
+- **Lama sekolah, pengeluaran, IPM, UHH:** menggambarkan kesejahteraan dan kualitas hidup dari sisi pendidikan, daya beli, dan kesehatan.
+- **TPT:** menggambarkan kesempatan kerja, yang sering menjadi penyebab kemiskinan.
+
+Variabel lain tidak dipakai. Sanitasi, akses air minum, dan TPAK sebenarnya relevan, tetapi kami menjaga jumlah variabel tetap sedikit agar hasilnya mudah dijelaskan. Kolom PDRB tidak dipakai karena nilainya dalam rupiah penuh dan sangat besar. Kalau dimasukkan, skalanya akan mendominasi jarak.
+
+Sebelum memakai variabel bersamaan, kami cek korelasi antarvariabel. Variabel yang sangat berkorelasi bisa membuat satu aspek dihitung dua kali.
+
+```{r}
+vars <- c("p0", "sekolah", "pengeluaran", "ipm", "uhh", "tpt")
+
+round(cor(jawa[, vars]), 2)
+```
+
+Lama sekolah, pengeluaran, dan IPM saling berkorelasi kuat (korelasi lama sekolah dengan IPM sekitar 0,94). Hal ini wajar karena IPM dihitung dari pendidikan, kesehatan, dan standar hidup, termasuk dua komponen tersebut. Konsekuensinya, pendidikan dan pengeluaran ikut dihitung lewat IPM. Kami tetap memakai keenam variabel karena tujuan analisisnya adalah melihat pola gabungan, tetapi keterbatasan ini kami tulis di bagian akhir.
+
+# 5. Statistik Deskriptif
+
+Untuk tiap variabel kami hitung mean, median, simpangan baku (SD), nilai minimum dan maksimum, serta koefisien variasi (CV = SD/mean × 100%).
+
+```{r}
+desk <- jawa %>%
+  select(all_of(vars)) %>%
+  summarise(across(everything(), list(
+    Mean   = mean,
+    Median = median,
+    SD     = sd,
+    Min    = min,
+    Max    = max
+  ), .names = "{.col}__{.fn}")) %>%
+  pivot_longer(everything(), names_to = c("Variabel", "Statistik"), names_sep = "__") %>%
+  pivot_wider(names_from = Statistik, values_from = value) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2)),
+         `CV (%)` = round(SD / Mean * 100, 1))
+
+kable(desk, caption = "Statistik deskriptif 119 kabupaten/kota Jawa", align = "lrrrrrrr")
+```
+
+Rata-rata IPM Jawa sekitar 73, dengan rentang dari 62,8 sampai 87,2. Kemiskinan (CV 40,6%) dan pengangguran (CV 38,9%) adalah dua variabel yang paling bervariasi antarwilayah. Pengeluaran per kapita juga timpang: wilayah terendah sekitar Rp7,8 juta per tahun, sedangkan tertinggi hampir Rp24 juta.
+
+# 6. Visualisasi Deskriptif
+
+## 6.1 Bar chart: rata-rata kemiskinan per provinsi
+
+Bar chart dipakai untuk membandingkan nilai rata-rata antarprovinsi. Urutannya disusun dari yang terendah ke tertinggi supaya perbedaan mudah dilihat.
+
+```{r}
+jawa %>%
+  group_by(provinsi) %>%
+  summarise(rata_p0 = mean(p0)) %>%
+  ggplot(aes(x = reorder(provinsi, rata_p0), y = rata_p0)) +
+  geom_col(fill = "#2C7FB8") +
+  coord_flip() +
+  labs(x = NULL, y = "Rata-rata persentase penduduk miskin (%)",
+       title = "Rata-rata kemiskinan per provinsi di Jawa") +
+  theme_minimal()
+```
+
+## 6.2 Pie chart: proporsi wilayah per provinsi
+
+Pie chart dipakai hanya untuk menunjukkan komposisi. Jumlahnya enam kategori, jadi masih mudah dibaca.
+
+```{r}
+jawa %>%
+  count(provinsi) %>%
+  ggplot(aes(x = "", y = n, fill = provinsi)) +
+  geom_col(width = 1) +
+  coord_polar("y") +
+  labs(fill = "Provinsi", title = "Proporsi kabupaten/kota per provinsi") +
+  theme_void()
+```
+
+## 6.3 Histogram distribusi IPM
+
+Histogram menunjukkan bentuk sebaran IPM. Dari bentuk ini kami bisa melihat apakah data menumpuk di satu sisi atau tersebar merata.
+
+```{r}
+ggplot(jawa, aes(x = ipm)) +
+  geom_histogram(bins = 15, fill = "#7FCDBB", color = "white") +
+  labs(x = "IPM", y = "Jumlah kabupaten/kota",
+       title = "Distribusi IPM di Jawa") +
+  theme_minimal()
+```
+
+# 7. Standardisasi (Scaling)
+
+Variabel memakai satuan berbeda. Pengeluaran bernilai ribuan, sedangkan IPM dan UHH bernilai puluhan. Tanpa standardisasi, pengeluaran akan mendominasi jarak Euclidean. Karena itu setiap variabel diubah menjadi z-score:
+
+$$z = \frac{x - \mu}{\sigma}$$
+
+```{r}
+z <- as.data.frame(scale(jawa[, vars]))
+
+round(colMeans(z), 3)
+round(apply(z, 2, sd), 3)
+```
+
+Rata-rata tiap kolom sekarang mendekati 0 dan simpangan bakunya 1. Dengan begitu, setiap variabel berkontribusi setara pada jarak.
+
+# 8. Hierarchical Clustering
+
+## 8.1 Jarak dan metode linkage
+
+Kami menghitung jarak Euclidean antarwilayah, lalu membandingkan tiga metode linkage: Complete, Average, dan Ward.
+
+```{r}
+d <- dist(z, method = "euclidean")
+
+hc_complete <- hclust(d, method = "complete")
+hc_average  <- hclust(d, method = "average")
+hc_ward     <- hclust(d, method = "ward.D2")
+```
+
+Ward dipilih sebagai hasil akhir. Metode ini menggabungkan dua kelompok yang menambah varians dalam cluster paling sedikit, sehingga kelompok yang terbentuk cenderung rapat dan mudah dijelaskan. Perbandingan silhouette untuk ketiga metode ada di bagian berikutnya.
+
+```{r}
+sil_link <- map_dfr(c("complete", "average", "ward.D2"), function(m) {
+  hc <- hclust(d, method = m)
+  map_dfr(2:6, function(k) {
+    s <- silhouette(cutree(hc, k = k), d)
+    tibble(linkage = m, k = k, silhouette = round(mean(s[, "sil_width"]), 4))
+  })
+})
+
+sil_link %>%
+  pivot_wider(names_from = k, values_from = silhouette, names_prefix = "k = ") %>%
+  kable(caption = "Silhouette tiap metode linkage untuk k = 2 sampai 6")
+```
+
+Untuk k = 3, Ward memberi silhouette tertinggi (sekitar 0,29), disusul Average (sekitar 0,27) dan Complete (sekitar 0,22). Untuk k = 2, Average justru sedikit lebih tinggi. Karena itu kami memilih Ward untuk k = 3 berdasarkan angka sekaligus kemudahan interpretasinya.
+
+## 8.2 Dendrogram
+
+```{r, fig.width=12, fig.height=6}
+plot(hc_ward, labels = jawa$kab_kota, cex = 0.5,
+     main = "Dendrogram Hierarchical Clustering (Ward.D2)",
+     xlab = "Kabupaten/Kota", sub = "")
+rect.hclust(hc_ward, k = 3, border = c("#E41A1C", "#377EB8", "#4DAF4A"))
+```
+
+Cara membaca dendrogram ini: setiap cabang menunjukkan dua kelompok yang digabung. Semakin tinggi posisi penggabungannya, semakin berbeda kedua kelompok tersebut. Kotak berwarna menandai hasil pemotongan untuk tiga cluster. Garis potong di ketinggian ini memisahkan tiga kelompok utama.
+
+## 8.3 Memilih jumlah cluster
+
+Kami memakai silhouette untuk membandingkan k = 2 sampai 6 dengan metode Ward.
+
+```{r}
+sil_tab <- map_dfr(2:6, function(k) {
+  cl <- cutree(hc_ward, k = k)
+  s  <- silhouette(cl, d)
+  tibble(k = k, silhouette = round(mean(s[, "sil_width"]), 4),
+         ukuran = paste(table(cl), collapse = ", "))
+})
+
+kable(sil_tab, caption = "Silhouette Ward untuk k = 2 sampai 6", align = "crr")
+```
+
+Silhouette tertinggi ada di k = 2 (sekitar 0,38). Pembagian dua cluster hanya memisahkan wilayah yang relatif maju dari sisanya, sehingga informasinya terbatas. Kami memilih **k = 3** karena memberi gambaran yang lebih lengkap. Silhouette-nya tetap di kisaran wajar (sekitar 0,29). Pilihan ini kami ambil dari kombinasi silhouette dan kemudahan interpretasi. Angka silhouette saja tidak cukup menjadi dasar.
+
+```{r}
+jawa$cluster <- factor(cutree(hc_ward, k = 3))
+table(jawa$cluster)
+```
+
+# 9. Profil Cluster dan Interpretasi
+
+## 9.1 Profil rata-rata
+
+```{r}
+profil <- jawa %>%
+  group_by(cluster) %>%
+  summarise(
+    jumlah      = n(),
+    p0          = round(mean(p0), 2),
+    sekolah     = round(mean(sekolah), 2),
+    pengeluaran = round(mean(pengeluaran), 0),
+    ipm         = round(mean(ipm), 2),
+    uhh         = round(mean(uhh), 2),
+    tpt         = round(mean(tpt), 2)
+  )
+
+kable(profil, caption = "Rata-rata tiap variabel per cluster (satuan awal)")
+```
+
+## 9.2 Sebaran provinsi per cluster
+
+```{r}
+jawa %>%
+  count(cluster, provinsi) %>%
+  pivot_wider(names_from = provinsi, values_from = n, values_fill = 0) %>%
+  kable(caption = "Jumlah wilayah tiap provinsi di setiap cluster")
+```
+
+## 9.3 Interpretasi
+
+**Cluster 1 (65 wilayah): kemiskinan tinggi, pendapatan dan pendidikan rendah.** Rata-rata kemiskinannya 12,74%, tertinggi dari ketiga cluster. Pengeluaran per kapitanya sekitar Rp10,5 juta per tahun, dan rata-rata lama sekolahnya 7,56 tahun. Angka pengangguran di kelompok ini justru paling rendah, yaitu 5,03%. Jadi masalah utamanya bukan kurangnya pekerjaan, melainkan rendahnya pendapatan dan pendidikan. Kelompok ini didominasi kabupaten di Jawa Tengah (27) dan Jawa Timur (28).
+
+**Cluster 2 (35 wilayah): kondisi paling baik.** Kemiskinan 6,34%, lama sekolah 10,49 tahun, IPM 79,66, dan pengeluaran sekitar Rp15 juta per tahun. Anggotanya berasal dari enam provinsi, dengan jumlah terbanyak dari Jawa Timur (10), Jawa Barat (9), dan Jawa Tengah (6). Termasuk di sini DKI Jakarta (5), DI Yogyakarta (3), dan Banten (2).
+
+**Cluster 3 (19 wilayah): pengangguran tertinggi.** Tingkat pengangguran rata-ratanya 9,93%, yang tertinggi dari ketiga cluster. IPM-nya 68,88 dan kemiskinannya 9,48%. Hampir seluruh anggotanya berasal dari Jawa Barat (11) dan Banten (6). Di kelompok ini, kesempatan kerja menjadi masalah utama.
+
+Hasil ini menunjukkan pola kemiripan dalam data tahun 2021. Pola ini tidak membuktikan bahwa setiap wilayah dalam satu cluster pasti memiliki kondisi yang sama dalam kenyataan. Interpretasinya hanya berlaku untuk enam indikator yang dipakai.
+
+# 10. Keterbatasan
+
+- **Korelasi antarvariabel tinggi.** IPM berkorelasi kuat dengan lama sekolah (sekitar 0,94) dan pengeluaran (sekitar 0,89). Akibatnya, aspek pendidikan dan pendapatan sebagian dihitung dua kali. Hasil cluster bisa lebih condong ke aspek tersebut.
+- **Satu tahun data.** Analisis ini tidak bisa menunjukkan perubahan kondisi antarwaktu.
+- **Cakupan Jawa.** Hasil berlaku untuk 119 wilayah di Jawa. Pola di luar Jawa bisa berbeda.
+- **Pilihan k bersifat interpretatif.** Silhouette tertinggi ada di k = 2. Pilihan k = 3 adalah keputusan yang kami ambil untuk memperjelas pembahasan.
+- **Sensitif terhadap metode linkage.** Complete dan Average menghasilkan pembagian yang berbeda dari Ward.
+- **Variabel terbatas.** Sanitasi, akses air minum, dan TPAK tidak dimasukkan.
+
+# 11. Kesimpulan
+
+Dari 119 kabupaten/kota di Pulau Jawa, hierarchical clustering dengan metode Ward dan k = 3 membentuk tiga kelompok yang bisa dijelaskan dengan jelas. Cluster 2 berisi wilayah dengan kondisi paling baik. Cluster 3 menghadapi pengangguran tertinggi. Cluster 1 paling tertinggal dari sisi kemiskinan, pendapatan, dan pendidikan. Pemetaan ini bisa membantu pembuat kebijakan memilih jenis intervensi yang sesuai untuk tiap kelompok.
